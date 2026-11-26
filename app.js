@@ -1,80 +1,426 @@
-let state = { settings: { cookiesPerBatch: 56 }, ingredients: [], sales: [] };
-const $ = selector => document.querySelector(selector);
-const money = value => '$' + Math.round(Number(value || 0)).toLocaleString('es-CL');
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
-async function request(url, options) { if (cloud) return cloudRequest(url, options); const response = await fetch(url, options); if (!response.ok) throw new Error((await response.json()).error || 'No se pudo completar la operación'); return response.status === 204 ? null : response.json(); }
-async function load() { if (!(await hasSession())) return showLogin(); state = await request('/api/data'); render(location.hash.slice(1) || 'dashboard'); }
-function showLogin(){const node=document.createElement('div');node.className='login-screen';node.innerHTML=`<form class="card login-card"><div class="brand"><span class="brand-mark">✦</span><div><b>PufPu</b><small>CHRISTMAS</small></div></div><div class="field"><label>Correo</label><input name="email" type="email" autocomplete="username" required></div><div class="field"><label>Contraseña</label><input name="password" type="password" autocomplete="current-password" required></div><p class="login-error negative" hidden></p><button class="button full">Entrar</button></form>`;document.body.appendChild(node);const form=node.querySelector('form'),error=node.querySelector('.login-error');form.onsubmit=async e=>{e.preventDefault();error.hidden=true;try{await signIn(form.email.value.trim(),form.password.value);node.remove();await load()}catch(err){error.textContent='No se pudo entrar: '+err.message;error.hidden=false}}}
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!document.querySelector('.modal-backdrop,.login-screen'))load().catch(console.error)});
-function setTitle(view) { const titles = { dashboard:['PANEL DE CONTROL','Resumen de temporada'], orders:['PRODUCCIÓN','Pedidos pendientes'], calculator:['PRODUCCIÓN','Calculadora de masas'], ingredients:['CONFIGURACIÓN','Inventario'], sales:['FINANZAS','Ingresos y rentabilidad'] }; $('#eyebrow').textContent=titles[view][0]; $('#page-title').textContent=titles[view][1]; }
-function render(view) { setTitle(view); document.querySelectorAll('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===view)); const pages={dashboard:dashboard,orders:orders,calculator:calculator,ingredients:ingredients,sales:sales}; $('#content').innerHTML=(pages[view]||dashboard)(); if(view==='dashboard') drawBars(); if(view==='ingredients') bindInventory(); }
-function bindCookiesPerBatch(){const input=$('#cookies-per-batch');if(!input)return;input.addEventListener('change',async()=>{const value=Number(input.value)||1;await request('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({cookiesPerBatch:value})});await load();})}
-document.querySelector('#nav').addEventListener('click', e=>{const button=e.target.closest('[data-view]');if(!button)return;location.hash=button.dataset.view;render(button.dataset.view)});
-window.addEventListener('hashchange',()=>render(location.hash.slice(1)||'dashboard'));
-function cookiesPerBatch(){return Number(state.settings?.cookiesPerBatch)||1}
-const CATEGORIES={ingrediente:'Ingredientes',caja:'Cajas',empaque:'Otros insumos'};
-let inventoryView={category:'ingrediente',stock:'todos'};
-function recipeItems(){return state.ingredients.filter(i=>i.category==='ingrediente')}
-function boxItems(){return state.ingredients.filter(i=>i.category==='caja')}
-function unitCost(i){return Number(i.purchaseQty)>0?Number(i.price)/Number(i.purchaseQty):0}
-function stockStatus(i){if(Number(i.stock)<=0)return['Sin stock','out'];if(i.category==='ingrediente'&&i.recipeGrams>0&&i.stock<i.recipeGrams)return['Bajo','pending'];return['En stock','']}
-function boxCost(sales){return sales.reduce((a,s)=>{const box=state.ingredients.find(i=>i.id===s.boxId);return a+(box?unitCost(box)*Number(s.boxes||0):0)},0)}
-function boxesNeeded(sales){const need={};sales.forEach(s=>{if(s.boxId&&s.boxes)need[s.boxId]=(need[s.boxId]||0)+Number(s.boxes)});return need}
-function boxLabel(s){const box=state.ingredients.find(i=>i.id===s.boxId);return box&&s.boxes?`${s.boxes} × ${esc(box.name)}`:''}
-function totals(){
-  const revenue=state.sales.reduce((a,s)=>a+Number(s.amount),0);
-  const paid=state.sales.filter(s=>s.status.toLowerCase()==='pagado').reduce((a,s)=>a+Number(s.amount),0);
-  const cost=recipeItems().reduce((a,i)=>a+i.recipeGrams*unitCost(i),0); // costo por masa
-  const costPerCookie=cost/cookiesPerBatch();
-  const totalUnits=state.sales.reduce((a,s)=>a+Number(s.units||0),0);
-  const totalCost=costPerCookie*totalUnits+boxCost(state.sales);
-  return {revenue,paid,cost,costPerCookie,totalCost,profit:paid-totalCost};
+const TABS = { pedidos: "Pedidos", produccion: "Producción", cuentas: "Cuentas" };
+const STATUSES = [
+  { key: "made", done: "Hecho", todo: "Falta hornear" },
+  { key: "delivered", done: "Entregado", todo: "Por entregar" },
+  { key: "paid", done: "Pagado", todo: "Por cobrar" }
+];
+const PENDING = { all: "Todos", made: "Por hacer", delivered: "Por entregar", paid: "Por cobrar" };
+
+let state = null;
+const view = { date: "all", pending: "all", productionDate: "all", recipeOpen: false };
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[c]));
+const money = value => (value < 0 ? "-$" : "$") + Math.abs(Math.round(value || 0)).toLocaleString("es-CL");
+const number = (value, digits = 2) => Number(value).toLocaleString("es-CL", { maximumFractionDigits: digits });
+const plural = (n, one, many) => `${number(n)} ${n === 1 ? one : many}`;
+const sum = (list, get) => list.reduce((total, item) => total + get(item), 0);
+
+// Fecha local en formato AAAA-MM-DD (toISOString usa UTC y de noche adelanta el día).
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-function dashboard(){const t=totals(); return `<div class="grid stats"><div class="card stat-card"><div class="stat-label">Ingresos registrados</div><div class="stat-number">${money(t.revenue)}</div><div class="stat-note">↗ ${state.sales.length} pedidos</div></div><div class="card stat-card"><div class="stat-label">Pedidos pagados</div><div class="stat-number">${state.sales.filter(s=>s.status==='Pagado').length}</div><div class="stat-note">de ${state.sales.length} registrados</div></div><div class="card stat-card"><div class="stat-label">Costo estimado / masa</div><div class="stat-number">${money(t.cost)}</div><div class="stat-note">según receta actual</div></div><div class="card stat-card"><div class="stat-label">Utilidad estimada</div><div class="stat-number">${money(t.profit)}</div><div class="stat-note positive">Con ventas pagadas</div></div></div><div class="grid two-col"><section class="card"><div class="card-head"><h2>Ingresos por pedido</h2><small>Últimos registros</small></div><div class="bar-chart" id="bars"></div><div class="bar-labels"><span>Pedidos</span><span>Importe total</span></div></section><section class="card"><div class="card-head"><h2>Actividad reciente</h2><button class="button secondary" onclick="location.hash='sales'">Ver todo</button></div>${salesRows(5)}</section></div><section class="card" style="margin-top:18px"><div class="card-head"><h2>Checklist de producción</h2><small>Tu próxima horneada</small></div><div class="metric-list"><div class="metric-row"><span>Ítems sin stock</span><b class="${state.ingredients.some(i=>i.stock<=0)?'negative':''}">${state.ingredients.filter(i=>i.stock<=0).length}</b></div><div class="metric-row"><span>Capacidad actual</span><b class="positive">${batchCount()} masas (${batchCount()*cookiesPerBatch()} galletas)</b></div><div class="metric-row"><span>Masas para pedidos pendientes</span><b>${batchesFor(pendingSales().reduce((a,s)=>a+Number(s.units||0),0))}</b></div><div class="metric-row"><span>Ventas pendientes de pago</span><b class="negative">${state.sales.filter(s=>s.status==='Pendiente').length}</b></div></div></section>`}
-function salesRows(limit, withActions=false){if(!state.sales.length)return '<div class="empty">Aún no hay ingresos registrados.</div>';return `<div class="table-scroll"><table class="table"><thead><tr><th>Cliente</th><th>Pedido</th><th>Total</th><th>Estado</th>${withActions?'<th>Acciones</th>':''}</tr></thead><tbody>${state.sales.slice(0,limit).map(s=>`<tr><td><b>${esc(s.client)}</b><br><small style="color:#aaa">${esc(s.date)}</small></td><td>${esc(s.product)}${boxLabel(s)?`<br><small style="color:#aaa">${boxLabel(s)}</small>`:''}</td><td class="amount">${money(s.amount)}</td><td><span class="pill ${s.status==='Pendiente'?'pending':''}">${esc(s.status)}</span></td>${withActions?`<td><div class="row-actions"><button class="icon-button" title="Editar ingreso" onclick="openSaleById('${s.id}')">✎</button><button class="icon-button danger" title="Eliminar ingreso" onclick="removeSale('${s.id}')">⌫</button></div></td>`:''}</tr>`).join('')}</tbody></table></div>`}
-function openSaleById(saleId){const sale=state.sales.find(item=>item.id===saleId);if(sale)openSale(sale)}
-function drawBars(){const el=$('#bars');if(!el)return;const values=state.sales.slice(0,8).reverse().map(s=>Number(s.amount));const max=Math.max(...values,1);el.innerHTML=values.map(v=>`<div class="bar-wrap"><div class="bar" style="height:${Math.max(6,v/max*100)}%" title="${money(v)}"></div></div>`).join('')}
-function pendingSales(){return state.sales.filter(s=>String(s.status).toLowerCase()==='pendiente')}
-function batchesFor(units){return Math.ceil(Number(units||0)/cookiesPerBatch())}
-function investment(){return state.ingredients.reduce((a,i)=>a+Number(i.price||0),0)}
-function orders(){
-  const t=totals(),pending=pendingSales();
-  const pendingUnits=pending.reduce((a,s)=>a+Number(s.units||0),0),pendingBatches=batchesFor(pendingUnits);
-  const allUnits=state.sales.reduce((a,s)=>a+Number(s.units||0),0),allBatches=batchesFor(allUnits);
-  const inv=investment(),pendingCost=pendingBatches*t.cost+boxCost(pending),allCost=allBatches*t.cost+boxCost(state.sales);
-  const usedPct=inv?Math.min(100,allCost/inv*100):0,recoveredPct=inv?Math.min(100,t.revenue/inv*100):0;
-  const rows=pending.length?`<div class="table-scroll"><table class="table"><thead><tr><th>Cliente</th><th>Pedido</th><th>Unidades</th><th>Total</th></tr></thead><tbody>${pending.map(s=>`<tr><td><b>${esc(s.client)}</b><br><small style="color:#aaa">${esc(s.date)}</small></td><td>${esc(s.product)}</td><td>${Number(s.units||0)} galletas${boxLabel(s)?`<br><small style="color:#aaa">${boxLabel(s)}</small>`:''}</td><td class="amount">${money(s.amount)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">No hay pedidos pendientes.</div>';
-  const boxNeed=boxesNeeded(pending);
-  const needs=[...recipeItems().filter(i=>i.recipeGrams>0).map(i=>({...i,need:i.recipeGrams*pendingBatches})),...boxItems().filter(b=>boxNeed[b.id]).map(b=>({...b,need:boxNeed[b.id]}))].map(i=>{const need=i.need,missing=Math.max(0,need-i.stock);return `<tr><td><b>${esc(i.name)}</b></td><td>${need} ${i.unit}</td><td>${i.stock} ${i.unit}</td><td><span class="pill ${missing?'pending':''}">${missing?`Faltan ${missing} ${i.unit}`:'Suficiente'}</span></td></tr>`}).join('');
-  return `<div class="grid stats"><div class="card stat-card"><div class="stat-label">Pedidos pendientes</div><div class="stat-number">${pending.length}</div><div class="stat-note">${pendingUnits} galletas · ${money(pending.reduce((a,s)=>a+Number(s.amount),0))}</div></div><div class="card stat-card"><div class="stat-label">Masas a preparar</div><div class="stat-number">${pendingBatches}</div><div class="stat-note">${pendingUnits} ÷ ${cookiesPerBatch()} galletas, redondeado hacia arriba</div></div><div class="card stat-card"><div class="stat-label">Costo pendientes</div><div class="stat-number">${money(pendingCost)}</div><div class="stat-note">${money(t.cost)} por masa + cajas</div></div><div class="card stat-card"><div class="stat-label">Stock actual alcanza</div><div class="stat-number">${batchCount()} masas</div><div class="stat-note ${batchCount()<pendingBatches?'negative':''}">${batchCount()<pendingBatches?`Faltan ${pendingBatches-batchCount()} masas`:'Cubre los pendientes'}</div></div></div>
-  <div class="grid two-col"><section class="card"><div class="card-head"><h2>Pedidos por preparar</h2><button class="button secondary" onclick="location.hash='sales'">Gestionar</button></div>${rows}</section>
-  <section class="card"><div class="card-head"><h2>Costo vs inversión</h2><small>Todos los pedidos</small></div><div class="metric-list"><div class="metric-row"><span>Inversión en inventario</span><b>${money(inv)}</b></div><div class="metric-row"><span>Costo de producción (${allBatches} masas + cajas)</span><b>${money(allCost)}</b></div><div class="metric-row"><span>Inversión sin usar (inventario)</span><b class="${inv-allCost<0?'negative':'positive'}">${money(inv-allCost)}</b></div><div class="metric-row"><span>Ingresos registrados</span><b>${money(t.revenue)}</b></div><div class="metric-row"><span>Resultado vs inversión</span><b class="${t.revenue-inv<0?'negative':'positive'}">${money(t.revenue-inv)}</b></div></div>
-  <div style="margin-top:18px"><div class="progress-label"><span>Inversión consumida</span><b>${usedPct.toFixed(0)}%</b></div><div class="progress"><div style="width:${usedPct}%"></div></div><div class="progress-label"><span>Inversión recuperada</span><b>${recoveredPct.toFixed(0)}%</b></div><div class="progress green"><div style="width:${recoveredPct}%"></div></div></div></section></div>
-  <section class="card" style="margin-top:18px"><div class="card-head"><div><h2>Inventario para los pendientes</h2><small>${pendingBatches} masas y sus cajas</small></div></div><div class="table-scroll"><table class="table"><thead><tr><th>Ítem</th><th>Necesario</th><th>Stock</th><th>Estado</th></tr></thead><tbody>${needs}</tbody></table></div></section>`}
-function batchCount(){const valid=recipeItems().filter(i=>i.recipeGrams>0);return valid.length?Math.floor(Math.min(...valid.map(i=>Number(i.stock)/Number(i.recipeGrams)))):0}
-function calculator(){const batches=batchCount();return `<section class="card"><div class="card-head"><div><h2>¿Cuántas masas puedes preparar?</h2><small>El cálculo usa el stock disponible y la receta por masa.</small></div><button class="button secondary" onclick="inventoryView.category='ingrediente';location.hash='ingredients'">Editar receta</button></div><div class="calc-result"><div class="result-number">${batches}</div><div class="result-copy"><b>masas posibles</b><small>≈ ${batches*cookiesPerBatch()} galletas · limitado por el ingrediente con menor cobertura.</small></div></div><div style="margin-top:26px"><div class="table-scroll"><table class="table"><thead><tr><th>Ingrediente</th><th>Stock</th><th>Por masa</th><th>Cobertura</th></tr></thead><tbody>${recipeItems().map(i=>{const coverage=i.recipeGrams?Math.floor(i.stock/i.recipeGrams):0;return `<tr><td><b>${esc(i.name)}</b></td><td>${i.stock} ${i.unit}</td><td>${i.recipeGrams} ${i.unit}</td><td><span class="pill ${coverage===batches?'pending':''}">${coverage} masas</span></td></tr>`}).join('')}</tbody></table></div></div></section>`}
-function inventoryRow(i){
-  const [label,cls]=stockStatus(i),num=(field,step='any')=>`<input class="cell-input" type="number" min="0" step="${step}" data-id="${i.id}" data-field="${field}" value="${i[field]}">`;
-  const unit=`<select class="cell-input" data-id="${i.id}" data-field="unit">${['g','ml','un','kg','l'].map(u=>`<option ${i.unit===u?'selected':''}>${u}</option>`).join('')}</select>`;
-  const name=`<input class="cell-input name" data-id="${i.id}" data-field="name" value="${esc(i.name)}">`;
-  const extra=i.category==='ingrediente'?`<td>${num('recipeGrams')}</td>`:i.category==='caja'?`<td><input class="cell-input" data-id="${i.id}" data-field="size" value="${esc(i.size)}"></td><td>${num('capacity','1')}</td>`:'';
-  const perUnit=i.unit==='g'?['kg',1000]:i.unit==='ml'?['l',1000]:[i.unit,1];
-  return `<tr><td>${name}</td>${extra}<td>${num('stock')}</td><td>${unit}</td><td>${num('purchaseQty')}</td><td>${num('price','1')}</td><td class="amount">${money(unitCost(i)*perUnit[1])}<small style="color:#aaa"> /${perUnit[0]}</small></td><td><span class="pill ${cls}">${label}</span></td><td><div class="row-actions"><button class="icon-button" title="Marcar sin stock" onclick="saveItem('${i.id}',{stock:0})">⊘</button><button class="icon-button danger" title="Eliminar" onclick="removeItem('${i.id}')">⌫</button></div></td></tr>`}
-function ingredients(){
-  const {category,stock}=inventoryView;
-  const items=state.ingredients.filter(i=>i.category===category).filter(i=>stock==='todos'||(stock==='sin'?i.stock<=0:i.stock>0));
-  const value=state.ingredients.reduce((a,i)=>a+unitCost(i)*i.stock,0),out=state.ingredients.filter(i=>i.stock<=0).length;
-  const heads=category==='ingrediente'?'<th>Por masa</th>':category==='caja'?'<th>Tamaño</th><th>Galletas/caja</th>':'';
-  return `<div class="grid stats"><div class="card stat-card"><div class="stat-label">Inversión total</div><div class="stat-number">${money(investment())}</div><div class="stat-note">lo que pagaste por todo</div></div><div class="card stat-card"><div class="stat-label">Valor en stock</div><div class="stat-number">${money(value)}</div><div class="stat-note">stock × costo unitario</div></div><div class="card stat-card"><div class="stat-label">Sin stock</div><div class="stat-number">${out}</div><div class="stat-note ${out?'negative':''}">${out?'ítems por reponer':'todo disponible'}</div></div><div class="card stat-card"><div class="stat-label">Galletas por masa</div><input id="cookies-per-batch" class="cell-input big" type="number" min="1" value="${cookiesPerBatch()}"><div class="stat-note">${money(totals().cost)} por masa</div></div></div>
-  <section class="card" style="margin-top:18px"><div class="card-head wrap"><div class="tabs">${Object.entries(CATEGORIES).map(([k,v])=>`<button class="tab ${k===category?'active':''}" onclick="inventoryView.category='${k}';render('ingredients')">${v} <small>${state.ingredients.filter(i=>i.category===k).length}</small></button>`).join('')}</div><div class="actions"><select class="cell-input" onchange="inventoryView.stock=this.value;render('ingredients')"><option value="todos" ${stock==='todos'?'selected':''}>Todo</option><option value="con" ${stock==='con'?'selected':''}>En stock</option><option value="sin" ${stock==='sin'?'selected':''}>Sin stock</option></select><button class="button" onclick="openIngredient({category:'${category}'})">+ Agregar</button></div></div>
-  <p class="hint">Edita directo en la tabla; se guarda al salir de cada campo. <b>Comprado</b> y <b>Precio pagado</b> son la cantidad que compraste y lo que te costó; con eso se calcula el costo unitario.</p>
-  <div class="table-scroll"><table class="table inventory"><thead><tr><th>Nombre</th>${heads}<th>Stock</th><th>Unidad</th><th>Comprado</th><th>Precio pagado</th><th>Costo</th><th>Estado</th><th></th></tr></thead><tbody>${items.map(inventoryRow).join('')||`<tr><td colspan="10" class="empty">No hay ítems aquí.</td></tr>`}</tbody></table></div></section>`}
-function bindInventory(){bindCookiesPerBatch();$('#content').querySelectorAll('[data-field]').forEach(input=>input.addEventListener('change',()=>saveItem(input.dataset.id,{[input.dataset.field]:input.value})))}
-async function saveItem(itemId,changes){await request(`/api/ingredients/${itemId}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(changes)});await load()}
-async function removeItem(itemId){const item=state.ingredients.find(i=>i.id===itemId);if(!item)return;if(!window.confirm(`¿Eliminar ${item.name} del inventario?`))return;await request(`/api/ingredients/${itemId}`,{method:'DELETE'});await load()}
-function sales(){const t=totals();return `<div class="grid stats"><div class="card stat-card"><div class="stat-label">Ventas brutas</div><div class="stat-number">${money(t.revenue)}</div></div><div class="card stat-card"><div class="stat-label">Cobrado</div><div class="stat-number">${money(t.paid)}</div></div><div class="card stat-card"><div class="stat-label">Costos estimados</div><div class="stat-number">${money(t.totalCost)}</div></div><div class="card stat-card"><div class="stat-label">Profit estimado</div><div class="stat-number">${money(t.profit)}</div></div></div><section class="card" style="margin-top:18px"><div class="card-head"><div><h2>Registro de ingresos</h2><small>Controla pedidos, pagos y rentabilidad. Costo por galleta: ${money(t.costPerCookie)} (masa = ${cookiesPerBatch()} galletas)</small></div><button class="button" onclick="openSale()">+ Registrar ingreso</button></div>${salesRows(100,true)}</section>`}
-async function removeSale(saleId){const sale=state.sales.find(item=>item.id===saleId);if(!sale)return;if(!window.confirm(`¿Eliminar el ingreso de ${sale.client} por ${money(sale.amount)}?`))return;await request(`/api/sales/${saleId}`,{method:'DELETE'});await load();location.hash='sales';}
-function modal(content){const node=document.createElement('div');node.className='modal-backdrop';node.innerHTML=`<div class="modal">${content}</div>`;document.body.appendChild(node);node.addEventListener('click',e=>{if(e.target===node)node.remove()});return node}
-function openIngredient(item={}){const category=item.category||'ingrediente';const node=modal(`<button class="close" onclick="this.closest('.modal-backdrop').remove()">×</button><h2>Agregar a ${CATEGORIES[category].toLowerCase()}</h2><form id="ingredient-form" class="form-grid"><input type="hidden" name="category" value="${category}"><div class="field full"><label>Nombre</label><input name="name" required placeholder="${category==='caja'?'Ej: Caja kraft con visor':'Ej: Harina'}"></div>${category==='caja'?'<div class="field"><label>Tamaño</label><input name="size" placeholder="Ej: 15×15 cm"></div><div class="field"><label>Galletas por caja</label><input name="capacity" type="number" min="0" value="0"></div>':''}<div class="field"><label>Unidad</label><select name="unit">${(category==='ingrediente'?['g','ml','un','kg','l']:['un','g','ml']).map(u=>`<option>${u}</option>`).join('')}</select></div><div class="field"><label>Stock actual</label><input name="stock" type="number" min="0" step="any" value="0"></div><div class="field"><label>Cantidad comprada</label><input name="purchaseQty" type="number" min="0" step="any" placeholder="igual al stock"></div><div class="field"><label>Precio pagado ($)</label><input name="price" type="number" min="0" value="0"></div>${category==='ingrediente'?'<div class="field full"><label>Cantidad usada por masa</label><input name="recipeGrams" type="number" min="0" step="any" value="0"></div>':''}<button class="button full">Agregar</button></form>`);$('#ingredient-form').onsubmit=async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(e.target));if(payload.purchaseQty==='')payload.purchaseQty=payload.stock;await request('/api/ingredients',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});node.remove();inventoryView.category=category;await load()}}
-function openSale(item={}){const editing=!!item.id;const node=modal(`<button class="close" onclick="this.closest('.modal-backdrop').remove()">×</button><h2>${editing?'Editar':'Registrar'} ingreso</h2><form id="sale-form" class="form-grid"><div class="field"><label>Cliente</label><input name="client" required value="${esc(item.client||'')}"></div><div class="field"><label>Pedido</label><input name="product" required value="${esc(item.product||'')}"></div><div class="field"><label>Fecha</label><input name="date" type="date" required value="${item.date||new Date().toISOString().slice(0,10)}"></div><div class="field"><label>Total ($)</label><input name="amount" type="number" min="0" required value="${item.amount||0}"></div><div class="field"><label>Caja</label><select name="boxId"><option value="">Sin caja</option>${boxItems().map(b=>`<option value="${b.id}" ${item.boxId===b.id?'selected':''}>${esc(b.name)}${b.capacity?` (${b.capacity} galletas)`:''}</option>`).join('')}</select></div><div class="field"><label>Cantidad de cajas</label><input name="boxes" type="number" min="0" value="${item.boxes||0}"></div><div class="field"><label>Unidades (galletas)</label><input name="units" type="number" min="0" value="${item.units||0}"></div><div class="field"><label>Estado</label><select name="status"><option ${item.status==='Pagado'?'selected':''}>Pagado</option><option ${item.status==='Pendiente'?'selected':''}>Pendiente</option></select></div><button class="button full">${editing?'Guardar cambios':'Guardar ingreso'}</button></form>`);const form=$('#sale-form'),fillUnits=()=>{const box=boxItems().find(b=>b.id===form.boxId.value);if(box&&box.capacity)form.units.value=box.capacity*(Number(form.boxes.value)||0)};form.boxId.onchange=fillUnits;form.boxes.oninput=fillUnits;form.onsubmit=async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(e.target));await request(editing?`/api/sales/${item.id}`:'/api/sales',{method:editing?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});node.remove();await load()}}
-load().catch(error=>{console.error(error);$('#content').innerHTML=`<div class="card empty">No se pudo cargar la aplicación: ${esc(error.message)}</div>`});
+function dateLabel(iso) {
+  if (!iso) return "Sin fecha";
+  const d = new Date(`${iso}T12:00:00`);
+  const options = { day: "numeric", month: "short" };
+  if (d.getFullYear() !== new Date().getFullYear()) options.year = "numeric";
+  return d.toLocaleDateString("es-CL", options).replace(".", "");
+}
+const deliveryDates = orders => [...new Set(orders.map(o => o.deliveryDate))].sort();
+function dateOptions(dates, selected, allLabel) {
+  return `<option value="all">${allLabel}</option>` + dates.map(d => `<option value="${esc(d)}" ${d === selected ? "selected" : ""}>${esc(dateLabel(d))}</option>`).join("");
+}
+
+const packUnits = packs => sum(FORMATS, f => f * (Number(packs?.[f]) || 0));
+const packPrice = (packs, prices) => sum(FORMATS, f => (Number(prices[f]) || 0) * (Number(packs?.[f]) || 0));
+const packLabel = packs => FORMATS.filter(f => packs?.[f] > 0).map(f => `${packs[f]} × ${f === 1 ? "1 galleta" : `caja de ${f}`}`).join(", ");
+const orderDetail = o => (o.packs && packLabel(o.packs)) || o.product || "Pedido";
+
+/* ---------- Pedidos ---------- */
+function ordersView() {
+  const dates = deliveryDates(state.orders);
+  if (view.date !== "all" && !dates.includes(view.date)) view.date = "all";
+  const inDate = state.orders.filter(o => view.date === "all" || o.deliveryDate === view.date);
+  const list = inDate
+    .filter(o => view.pending === "all" || !o[view.pending])
+    .sort((a, b) => (a.made && a.delivered && a.paid) - (b.made && b.delivered && b.paid) || a.deliveryDate.localeCompare(b.deliveryDate));
+
+  const chips = Object.entries(PENDING).map(([key, label]) => {
+    const count = inDate.filter(o => key === "all" || !o[key]).length;
+    return `<button class="chip" data-pending="${key}" aria-pressed="${view.pending === key}">${label} <b>${count}</b></button>`;
+  }).join("");
+
+  return `
+    <button class="button primary" data-action="new-order">+ Nuevo pedido</button>
+    <select id="date-filter" class="select" aria-label="Fecha de entrega">${dateOptions(dates, view.date, "Todas las fechas")}</select>
+    <div class="chips">${chips}</div>
+    ${list.map(orderCard).join("") || `<p class="empty">${state.orders.length ? "No hay pedidos con este filtro." : "Aún no hay pedidos."}</p>`}`;
+}
+
+function orderCard(o) {
+  const toggles = STATUSES.map(s => `<button class="toggle ${o[s.key] ? "on" : ""}" data-toggle="${s.key}" data-id="${esc(o.id)}" aria-pressed="${o[s.key]}">${o[s.key] ? `✓ ${s.done}` : s.todo}</button>`).join("");
+  return `
+    <article class="card order">
+      <button class="order-info" data-edit="${esc(o.id)}" aria-label="Editar pedido de ${esc(o.client)}">
+        <span class="order-row"><strong>${esc(o.client)}</strong><strong>${money(o.amount)}</strong></span>
+        <span class="order-row muted"><span>Entrega ${esc(dateLabel(o.deliveryDate))}</span><span>${esc(o.payMethod || "Pago sin indicar")}</span></span>
+        <span>${esc(orderDetail(o))}</span>
+        <span class="order-row muted"><span>${plural(o.units, "galleta", "galletas")}</span><span>Editar ›</span></span>
+      </button>
+      <div class="toggles">${toggles}</div>
+    </article>`;
+}
+
+async function toggleStatus(id, key) {
+  const order = state.orders.find(o => o.id === id);
+  if (!order || order.saving) return;
+  const before = { made: order.made, delivered: order.delivered, paid: order.paid, legacy: order.legacy };
+  order[key] = !order[key];
+  order.saving = true;
+  render();
+  // La primera vez que se toca un pedido antiguo se guardan sus tres estados juntos.
+  const changes = order.legacy ? { made: order.made, delivered: order.delivered, paid: order.paid } : { [key]: order[key] };
+  try {
+    await db.updateOrder(id, changes);
+    order.legacy = false;
+  } catch (error) {
+    Object.assign(order, before);
+    toast(`No se guardó: ${error.message}`);
+  }
+  order.saving = false;
+  render();
+}
+
+function openOrder(order) {
+  const editing = !!order;
+  const packs = Object.fromEntries(FORMATS.map(f => [f, Number(order?.packs?.[f]) || 0]));
+  const prices = { ...state.prices };
+  const oldOrder = editing && !order.packs;
+  const missingPrices = FORMATS.some(f => !prices[f]);
+
+  const sheet = openSheet(`
+    <h2>${editing ? "Editar pedido" : "Nuevo pedido"}</h2>
+    <form id="order-form">
+      <label class="field">Cliente<input name="client" required autocomplete="off" value="${esc(order?.client)}"></label>
+
+      <fieldset><legend>Galletas</legend>
+        ${oldOrder ? `<p class="note">Pedido antiguo: ${esc(order.product)} (${plural(order.units, "galleta", "galletas")}). Se mantiene igual si no eliges formatos.</p>` : ""}
+        ${FORMATS.map(f => `
+          <div class="stepper">
+            <span><b>${f === 1 ? "1 galleta" : `Caja de ${f}`}</b><small data-price-label="${f}"></small></span>
+            <button type="button" data-step="-1" data-format="${f}" aria-label="Quitar formato ${f}">−</button>
+            <output data-qty="${f}">0</output>
+            <button type="button" data-step="1" data-format="${f}" aria-label="Agregar formato ${f}">+</button>
+          </div>`).join("")}
+      </fieldset>
+
+      <details ${missingPrices ? "open" : ""}><summary>Precios por formato</summary>
+        <div class="price-grid">${FORMATS.map(f => `<label class="field">${f === 1 ? "1 galleta" : `Caja de ${f}`}<input type="number" inputmode="numeric" min="0" data-price="${f}" value="${prices[f] || ""}" placeholder="$"></label>`).join("")}</div>
+      </details>
+
+      <label class="field">Total a cobrar <small id="units"></small><input name="amount" type="number" inputmode="numeric" min="0" required value="${editing ? order.amount : 0}"></label>
+      <label class="field">Fecha de entrega<input name="deliveryDate" type="date" required value="${esc(editing ? order.deliveryDate : today())}"></label>
+
+      <fieldset><legend>Medio de pago</legend>
+        <div class="segmented">${["Efectivo", "Transferencia"].map(m => `<label><input type="radio" name="payMethod" value="${m}" ${order?.payMethod === m ? "checked" : ""} ${editing && !order.payMethod ? "" : "required"}><span>${m}</span></label>`).join("")}</div>
+      </fieldset>
+
+      <p class="error" hidden></p>
+      <button class="button primary">${editing ? "Guardar cambios" : "Guardar pedido"}</button>
+      ${editing ? `<button type="button" class="button danger" data-delete>Eliminar pedido</button>` : ""}
+    </form>`);
+
+  const form = $("#order-form", sheet);
+  let packsTouched = false;
+  let pricesTouched = false;
+
+  const refresh = recalculate => {
+    FORMATS.forEach(f => {
+      $(`[data-qty="${f}"]`, sheet).textContent = packs[f];
+      $(`[data-price-label="${f}"]`, sheet).textContent = prices[f] ? money(prices[f]) : "sin precio";
+    });
+    const units = packsTouched || !oldOrder ? packUnits(packs) : order.units;
+    $("#units", sheet).textContent = plural(units, "galleta", "galletas");
+    if (recalculate && (packsTouched || !oldOrder)) form.amount.value = packPrice(packs, prices);
+  };
+  refresh(false);
+
+  form.addEventListener("click", event => {
+    const button = event.target.closest("[data-step]");
+    if (!button) return;
+    const f = button.dataset.format;
+    packs[f] = Math.max(0, packs[f] + Number(button.dataset.step));
+    packsTouched = true;
+    refresh(true);
+  });
+  form.addEventListener("input", event => {
+    const f = event.target.dataset.price;
+    if (!f) return;
+    prices[f] = Number(event.target.value) || 0;
+    pricesTouched = true;
+    // En un pedido ya guardado, cambiar la lista de precios no altera su total.
+    refresh(!editing || packsTouched);
+  });
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const keepOld = oldOrder && !packsTouched;
+    if (!keepOld && !packUnits(packs)) return showError(form, "Elige al menos una galleta.");
+    const data = {
+      client: form.client.value.trim(),
+      amount: Number(form.amount.value) || 0,
+      deliveryDate: form.deliveryDate.value,
+      payMethod: form.payMethod.value
+    };
+    if (!data.client) return showError(form, "Escribe el nombre del cliente.");
+    if (!keepOld) Object.assign(data, { packs, units: packUnits(packs), product: packLabel(packs) });
+
+    submit(form, sheet, async () => {
+      if (pricesTouched) await db.saveSettings({ prices });
+      if (editing) {
+        if (order.legacy) Object.assign(data, { made: order.made, delivered: order.delivered, paid: order.paid });
+        await db.updateOrder(order.id, data);
+      } else {
+        await db.createOrder({ ...data, date: today(), made: false, delivered: false, paid: false });
+      }
+    });
+  });
+
+  $("[data-delete]", sheet)?.addEventListener("click", () => {
+    if (!confirm(`¿Eliminar el pedido de ${order.client} por ${money(order.amount)}?`)) return;
+    submit(form, sheet, () => db.deleteOrder(order.id));
+  });
+}
+
+/* ---------- Producción ---------- */
+function productionView() {
+  const unmade = state.orders.filter(o => !o.made);
+  const dates = deliveryDates(unmade);
+  if (view.productionDate !== "all" && !dates.includes(view.productionDate)) view.productionDate = "all";
+  const orders = unmade.filter(o => view.productionDate === "all" || o.deliveryDate === view.productionDate);
+
+  const cookies = sum(orders, o => o.units);
+  const exact = cookies / state.yieldPerBatch;
+  const batches = Math.ceil(exact);
+  const noUnits = orders.filter(o => !o.units).length;
+  const recipe = state.ingredients.filter(i => i.perBatch > 0);
+
+  return `
+    <select id="production-date" class="select" aria-label="Qué pedidos calcular">${dateOptions(dates, view.productionDate, "Todos los pedidos por hacer")}</select>
+
+    <section class="card hero">
+      <span class="label">Masas a preparar</span>
+      <span class="big">${batches}</span>
+      <span>${batches === 1 ? "masa" : "masas"} · exacto: ${number(exact)}</span>
+      <hr>
+      <span><b>${plural(cookies, "galleta", "galletas")}</b> por hornear en ${plural(orders.length, "pedido", "pedidos")}</span>
+    </section>
+    ${noUnits ? `<p class="note warning">${plural(noUnits, "pedido no tiene", "pedidos no tienen")} cantidad de galletas. Edítalo en Pedidos para que cuente.</p>` : ""}
+
+    <section class="card">
+      <label class="inline">Galletas que rinde 1 masa<input id="yield" type="number" inputmode="numeric" min="1" step="1" value="${state.yieldPerBatch}"></label>
+      <small class="muted">El teórico es 30.</small>
+    </section>
+
+    <section class="card">
+      <h2>Ingredientes para ${plural(batches, "masa", "masas")}</h2>
+      ${recipe.length ? `<ul class="list">${recipe.map(i => `<li><span>${esc(i.name)}</span><b>${quantity(i.perBatch * batches, i.unit)}</b></li>`).join("")}</ul>` : `<p class="muted">Agrega tu receta abajo para ver las cantidades.</p>`}
+    </section>
+
+    <details class="card" id="recipe" ${view.recipeOpen ? "open" : ""}>
+      <summary>Editar receta (1 masa)</summary>
+      ${state.ingredients.map(i => `<label class="inline">${esc(i.name)}<span class="with-unit"><input type="number" inputmode="decimal" min="0" step="any" data-recipe="${esc(i.id)}" value="${i.perBatch}"><em>${esc(i.unit)}</em></span></label>`).join("")}
+      <small class="muted">Con 0, el ingrediente no aparece en la lista.</small>
+      <button class="button" data-action="new-ingredient">+ Agregar ingrediente</button>
+    </details>`;
+}
+
+function quantity(value, unit) {
+  if (unit === "g" && value >= 1000) return `${number(value / 1000)} kg`;
+  if (unit === "ml" && value >= 1000) return `${number(value / 1000)} l`;
+  return `${number(value)} ${esc(unit)}`;
+}
+
+function openIngredient() {
+  const sheet = openSheet(`
+    <h2>Agregar ingrediente</h2>
+    <form id="ingredient-form">
+      <label class="field">Nombre<input name="name" required autocomplete="off"></label>
+      <label class="field">Cantidad para 1 masa<input name="perBatch" type="number" inputmode="decimal" min="0" step="any" required></label>
+      <label class="field">Unidad<select name="unit">${["g", "ml", "un", "kg", "l"].map(u => `<option>${u}</option>`).join("")}</select></label>
+      <p class="error" hidden></p>
+      <button class="button primary">Guardar</button>
+    </form>`);
+  const form = $("#ingredient-form", sheet);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    submit(form, sheet, () => db.createIngredient({ name: form.elements.name.value.trim(), unit: form.unit.value, perBatch: Number(form.perBatch.value) || 0 }));
+  });
+}
+
+/* ---------- Cuentas ---------- */
+function accountsView() {
+  const total = sum(state.orders, o => o.amount);
+  const paidOrders = state.orders.filter(o => o.paid);
+  const paid = sum(paidOrders, o => o.amount);
+  const byMethod = method => sum(paidOrders.filter(o => o.payMethod === method), o => o.amount);
+  const unknown = byMethod("");
+  const row = (label, value) => `<li><span>${label}</span><b>${money(value)}</b></li>`;
+  const profit = paid - state.investment;
+  const projected = total - state.investment;
+
+  return `
+    <section class="card hero ${profit < 0 ? "loss" : "gain"}">
+      <span class="label">Ganancia neta hoy</span>
+      <span class="big money">${money(profit)}</span>
+      <span>Ya cobrado menos inversión</span>
+      <hr>
+      <span>Cuando paguen todos: <b>${money(projected)}</b></span>
+    </section>
+
+    <section class="card">
+      <h2>Total vendido</h2>
+      <p class="amount">${money(total)}</p>
+      <ul class="list">${row("Ya pagado", paid)}${row("Falta por cobrar", total - paid)}</ul>
+      <h3>Lo que ya entró</h3>
+      <ul class="list">${row("Efectivo", byMethod("Efectivo"))}${row("Transferencia", byMethod("Transferencia"))}${unknown ? row("Sin indicar", unknown) : ""}</ul>
+    </section>
+
+    <section class="card">
+      <h2>Inversión total</h2>
+      <label class="field">Dinero gastado en insumos y cajas<input id="investment" type="number" inputmode="numeric" min="0" value="${state.investment}"></label>
+      ${!state.investmentSaved && state.investment ? `<small class="muted">Sumado desde tu inventario anterior. Puedes corregirlo.</small>` : ""}
+    </section>`;
+}
+
+/* ---------- General ---------- */
+function currentTab() {
+  const tab = location.hash.slice(1);
+  return TABS[tab] ? tab : "pedidos";
+}
+function render() {
+  if (!state) return;
+  const tab = currentTab();
+  $("#title").textContent = TABS[tab];
+  document.querySelectorAll("#nav a").forEach(a => a.toggleAttribute("aria-current", a.hash === `#${tab}`));
+  $("#content").innerHTML = { pedidos: ordersView, produccion: productionView, cuentas: accountsView }[tab]();
+}
+
+function openSheet(content) {
+  const node = document.createElement("div");
+  node.className = "backdrop";
+  node.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><button type="button" class="close" aria-label="Cerrar">×</button>${content}</div>`;
+  node.addEventListener("click", event => { if (event.target === node || event.target.closest(".close")) node.remove(); });
+  document.body.appendChild(node);
+  return node;
+}
+function showError(form, message) {
+  const error = $(".error", form);
+  error.textContent = message;
+  error.hidden = false;
+}
+// Evita guardar dos veces y deja el formulario abierto si algo falla.
+async function submit(form, sheet, action) {
+  const buttons = form.querySelectorAll(".button");
+  buttons.forEach(b => b.disabled = true);
+  try {
+    await action();
+  } catch (error) {
+    buttons.forEach(b => b.disabled = false);
+    return showError(form, `No se guardó: ${error.message}`);
+  }
+  sheet.remove();
+  await load();
+}
+function toast(message) {
+  const node = document.createElement("div");
+  node.className = "toast";
+  node.textContent = message;
+  document.body.appendChild(node);
+  setTimeout(() => node.remove(), 4000);
+}
+async function save(action) {
+  try { await action(); } catch (error) { toast(`No se guardó: ${error.message}`); }
+  await load();
+}
+
+function message(html) {
+  $("#content").innerHTML = `<div class="card">${html}</div>`;
+}
+async function load() {
+  try {
+    if (!cloud) throw new Error("Sin conexión con la base de datos. Revisa tu internet y recarga.");
+    if (!(await db.hasSession())) return showLogin();
+    state = await db.load();
+    render();
+  } catch (error) {
+    console.error(error);
+    if (error instanceof MigrationNeeded) return message(`<h2>Falta un paso</h2><p>Ejecuta <b>supabase/migration.sql</b> en Supabase (SQL Editor) y recarga la página. Tus pedidos no se borran.</p>`);
+    if (state) return toast(`No se pudo actualizar: ${error.message}`);
+    message(`<p>No se pudo cargar: ${esc(error.message)}</p>`);
+  }
+}
+function showLogin() {
+  if ($(".login")) return;
+  const node = document.createElement("div");
+  node.className = "login";
+  node.innerHTML = `
+    <form class="card">
+      <h1>PufPu</h1>
+      <label class="field">Correo<input name="email" type="email" autocomplete="username" required></label>
+      <label class="field">Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="error" hidden></p>
+      <button class="button primary">Entrar</button>
+    </form>`;
+  document.body.appendChild(node);
+  const form = $("form", node);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    $(".error", form).hidden = true;
+    try {
+      await db.signIn(form.email.value.trim(), form.password.value);
+      node.remove();
+      await load();
+    } catch (error) {
+      showError(form, `No se pudo entrar: ${error.message}`);
+    }
+  });
+}
+
+$("#content").addEventListener("click", event => {
+  const target = event.target.closest("button");
+  if (!target) return;
+  const { toggle, id, edit, pending, action } = target.dataset;
+  if (toggle) toggleStatus(id, toggle);
+  else if (edit) openOrder(state.orders.find(o => o.id === edit));
+  else if (pending) { view.pending = pending; render(); }
+  else if (action === "new-order") openOrder();
+  else if (action === "new-ingredient") openIngredient();
+});
+$("#content").addEventListener("change", event => {
+  const input = event.target;
+  const value = Number(input.value);
+  if (input.id === "date-filter") { view.date = input.value; render(); }
+  else if (input.id === "production-date") { view.productionDate = input.value; render(); }
+  else if (input.id === "yield") {
+    if (!(value > 0)) return render();
+    save(() => db.saveSettings({ yieldPerBatch: value }));
+  }
+  else if (input.id === "investment") {
+    if (input.value === "" || value < 0) return render();
+    save(() => db.saveSettings({ investment: value }));
+  }
+  else if (input.dataset.recipe) save(() => db.updateIngredient(input.dataset.recipe, { recipeGrams: Math.max(0, value || 0) }));
+});
+// "toggle" no burbujea: se escucha en fase de captura.
+$("#content").addEventListener("toggle", event => { if (event.target.id === "recipe") view.recipeOpen = event.target.open; }, true);
+$("#logout").addEventListener("click", () => { if (confirm("¿Cerrar sesión?")) db.signOut(); });
+window.addEventListener("hashchange", () => { render(); scrollTo(0, 0); });
+// Al volver a la app, trae los cambios hechos desde otro teléfono (sin interrumpir si se está escribiendo).
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !$(".backdrop, .login") && !document.activeElement?.matches("input, select")) load();
+});
+
+load();
