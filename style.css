@@ -41,7 +41,8 @@ main { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 
 input:not([type=radio]), select { width: 100%; min-height: 50px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 
-.chips { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.chips, .subtabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.subtabs { border-bottom: 1px solid var(--line); padding-bottom: 14px; }
 .chip { min-height: 44px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); font-size: 15px; }
 .chip[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: #fff; }
 

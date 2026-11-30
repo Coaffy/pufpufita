@@ -7,7 +7,7 @@ const STATUSES = [
 const PENDING = { all: "Todos", made: "Por hacer", delivered: "Por entregar", paid: "Por cobrar" };
 
 let state = null;
-const view = { date: "all", pending: "all", productionDate: "all", recipeOpen: false };
+const view = { done: false, date: "all", pending: "all", productionDate: "all", recipeOpen: false };
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[c]));
@@ -39,24 +39,41 @@ const packLabel = packs => FORMATS.filter(f => packs?.[f] > 0).map(f => `${packs
 const orderDetail = o => (o.packs && packLabel(o.packs)) || o.product || "Pedido";
 
 /* ---------- Pedidos ---------- */
+// Completado = hecho, entregado y pagado: pasa a su propia pestaña.
+const isDone = o => STATUSES.every(s => o[s.key]);
+
 function ordersView() {
-  const dates = deliveryDates(state.orders);
+  const orders = state.orders.filter(o => isDone(o) === view.done);
+  const dates = deliveryDates(orders);
   if (view.date !== "all" && !dates.includes(view.date)) view.date = "all";
-  const inDate = state.orders.filter(o => view.date === "all" || o.deliveryDate === view.date);
-  const list = inDate
-    .filter(o => view.pending === "all" || !o[view.pending])
-    .sort((a, b) => (a.made && a.delivered && a.paid) - (b.made && b.delivered && b.paid) || a.deliveryDate.localeCompare(b.deliveryDate));
+  const inDate = orders.filter(o => view.date === "all" || o.deliveryDate === view.date);
+  // Los completados no tienen nada pendiente: sin chips y con lo más reciente arriba.
+  const list = view.done
+    ? inDate.sort((a, b) => b.deliveryDate.localeCompare(a.deliveryDate))
+    : inDate
+      .filter(o => view.pending === "all" || !o[view.pending])
+      .sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate));
+
+  const doneCount = state.orders.filter(isDone).length;
+  const tabs = [[false, "Activos", state.orders.length - doneCount], [true, "Completados", doneCount]]
+    .map(([done, label, count]) => `<button class="chip" data-done="${done}" aria-pressed="${view.done === done}">${label} <b>${count}</b></button>`)
+    .join("");
 
   const chips = Object.entries(PENDING).map(([key, label]) => {
     const count = inDate.filter(o => key === "all" || !o[key]).length;
     return `<button class="chip" data-pending="${key}" aria-pressed="${view.pending === key}">${label} <b>${count}</b></button>`;
   }).join("");
 
+  let empty = "No hay pedidos con este filtro.";
+  if (!state.orders.length) empty = "Aún no hay pedidos.";
+  else if (!orders.length) empty = view.done ? "Aún no hay pedidos completados." : "No quedan pedidos pendientes.";
+
   return `
-    <button class="button primary" data-action="new-order">+ Nuevo pedido</button>
+    <div class="subtabs">${tabs}</div>
+    ${view.done ? "" : `<button class="button primary" data-action="new-order">+ Nuevo pedido</button>`}
     <select id="date-filter" class="select" aria-label="Fecha de entrega">${dateOptions(dates, view.date, "Todas las fechas")}</select>
-    <div class="chips">${chips}</div>
-    ${list.map(orderCard).join("") || `<p class="empty">${state.orders.length ? "No hay pedidos con este filtro." : "Aún no hay pedidos."}</p>`}`;
+    ${view.done ? "" : `<div class="chips">${chips}</div>`}
+    ${list.map(orderCard).join("") || `<p class="empty">${empty}</p>`}`;
 }
 
 function orderCard(o) {
@@ -77,6 +94,7 @@ async function toggleStatus(id, key) {
   const order = state.orders.find(o => o.id === id);
   if (!order || order.saving) return;
   const before = { made: order.made, delivered: order.delivered, paid: order.paid, legacy: order.legacy };
+  const wasDone = isDone(order);
   order[key] = !order[key];
   order.saving = true;
   render();
@@ -85,6 +103,8 @@ async function toggleStatus(id, key) {
   try {
     await db.updateOrder(id, changes);
     order.legacy = false;
+    // La tarjeta desaparece de la lista actual: avisa a dónde se fue.
+    if (isDone(order) !== wasDone) toast(`Pedido de ${order.client} movido a ${wasDone ? "Activos" : "Completados"}`);
   } catch (error) {
     Object.assign(order, before);
     toast(`No se guardó: ${error.message}`);
@@ -392,8 +412,9 @@ function showLogin() {
 $("#content").addEventListener("click", event => {
   const target = event.target.closest("button");
   if (!target) return;
-  const { toggle, id, edit, pending, action } = target.dataset;
+  const { toggle, id, edit, pending, done, action } = target.dataset;
   if (toggle) toggleStatus(id, toggle);
+  else if (done) { view.done = done === "true"; view.date = "all"; render(); }
   else if (edit) openOrder(state.orders.find(o => o.id === edit));
   else if (pending) { view.pending = pending; render(); }
   else if (action === "new-order") openOrder();
