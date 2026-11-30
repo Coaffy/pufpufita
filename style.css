@@ -39,7 +39,7 @@ main { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .button.primary { background: var(--red); border-color: var(--red); color: #fff; }
 .button.danger { border: 0; background: none; color: var(--red); }
 
-input:not([type=radio]), select { width: 100%; min-height: 50px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+input:not([type=radio]), select, textarea { width: 100%; min-height: 50px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 
 .chips, .subtabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .subtabs { border-bottom: 1px solid var(--line); padding-bottom: 14px; }
@@ -51,6 +51,7 @@ input:not([type=radio]), select { width: 100%; min-height: 50px; padding: 10px 1
 .order-row { display: flex; justify-content: space-between; gap: 12px; }
 .order-row strong { font-size: 20px; }
 .order-row.muted { font-size: 15px; }
+.comment { background: var(--bg); border-radius: 12px; padding: 8px 12px; font-size: 15px; white-space: pre-wrap; }
 .toggles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .toggle { min-height: 52px; border: 0; border-radius: 99px; padding: 4px; background: var(--yellow-soft); color: var(--yellow); font-size: 14px; font-weight: 700; line-height: 1.15; }
 .toggle.on { background: var(--green); color: #fff; }
@@ -85,7 +86,8 @@ form { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 legend, .field { font-weight: 700; padding: 0; }
 .field { display: grid; gap: 6px; }
-.field input, .field select { font-weight: 400; }
+.field input, .field select, .field textarea { font-weight: 400; }
+textarea { font: inherit; color: inherit; resize: vertical; }
 .field small { font-weight: 400; color: var(--muted); }
 .stepper { display: grid; grid-template-columns: 1fr 48px 40px 48px; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .stepper small { display: block; color: var(--muted); }

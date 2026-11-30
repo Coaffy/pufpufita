@@ -8,7 +8,8 @@ alter table public.sales
   add column if not exists "payMethod" text,
   add column if not exists "made" boolean,
   add column if not exists "delivered" boolean,
-  add column if not exists "paid" boolean;
+  add column if not exists "paid" boolean,
+  add column if not exists "comment" text;
 
 alter table public.settings
   add column if not exists "yieldPerBatch" numeric,

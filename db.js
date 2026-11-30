@@ -29,6 +29,7 @@ function toOrder(row) {
     units: Number(row.units) || 0,
     amount: Number(row.amount) || 0,
     payMethod: row.payMethod || "",
+    comment: row.comment || "",
     made: row.made ?? wasPaid,
     delivered: row.delivered ?? wasPaid,
     paid: row.paid ?? wasPaid,

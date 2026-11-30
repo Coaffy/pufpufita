@@ -84,6 +84,7 @@ function orderCard(o) {
         <span class="order-row"><strong>${esc(o.client)}</strong><strong>${money(o.amount)}</strong></span>
         <span class="order-row muted"><span>Entrega ${esc(dateLabel(o.deliveryDate))}</span><span>${esc(o.payMethod || "Pago sin indicar")}</span></span>
         <span>${esc(orderDetail(o))}</span>
+        ${o.comment ? `<span class="comment">${esc(o.comment)}</span>` : ""}
         <span class="order-row muted"><span>${plural(o.units, "galleta", "galletas")}</span><span>Editar ›</span></span>
       </button>
       <div class="toggles">${toggles}</div>
@@ -147,6 +148,8 @@ function openOrder(order) {
         <div class="segmented">${["Efectivo", "Transferencia"].map(m => `<label><input type="radio" name="payMethod" value="${m}" ${order?.payMethod === m ? "checked" : ""} ${editing && !order.payMethod ? "" : "required"}><span>${m}</span></label>`).join("")}</div>
       </fieldset>
 
+      <label class="field">Comentario <small>Opcional</small><textarea name="comment" rows="3">${esc(order?.comment)}</textarea></label>
+
       <p class="error" hidden></p>
       <button class="button primary">${editing ? "Guardar cambios" : "Guardar pedido"}</button>
       ${editing ? `<button type="button" class="button danger" data-delete>Eliminar pedido</button>` : ""}
@@ -195,6 +198,9 @@ function openOrder(order) {
       payMethod: form.payMethod.value
     };
     if (!data.client) return showError(form, "Escribe el nombre del cliente.");
+    // Solo se envía si cambió: así lo demás se guarda aunque falte la columna en Supabase.
+    const comment = form.comment.value.trim();
+    if (comment !== (order?.comment || "")) data.comment = comment;
     if (!keepOld) Object.assign(data, { packs, units: packUnits(packs), product: packLabel(packs) });
 
     submit(form, sheet, async () => {
@@ -349,7 +355,8 @@ async function submit(form, sheet, action) {
     await action();
   } catch (error) {
     buttons.forEach(b => b.disabled = false);
-    return showError(form, `No se guardó: ${error.message}`);
+    const reason = error instanceof MigrationNeeded ? "falta ejecutar supabase/migration.sql en Supabase." : error.message;
+    return showError(form, `No se guardó: ${reason}`);
   }
   sheet.remove();
   await load();
