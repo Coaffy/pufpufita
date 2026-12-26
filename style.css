@@ -27,7 +27,7 @@ main { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; justify-content: center; gap: 6px;
   background: var(--card); border-top: 1px solid var(--line); padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
 }
-.tabbar a { flex: 1; max-width: 180px; text-align: center; padding: 12px 4px; border-radius: 99px; color: var(--muted); text-decoration: none; font-weight: 600; }
+.tabbar a { flex: 1 1 auto; max-width: 180px; text-align: center; padding: 12px 4px; font-size: clamp(13px, 3.9vw, 17px); border-radius: 99px; color: var(--muted); text-decoration: none; font-weight: 600; }
 .tabbar a[aria-current] { background: var(--red); color: #fff; }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px; }
@@ -105,3 +105,19 @@ textarea { font: inherit; color: inherit; resize: vertical; }
 .toast { position: fixed; left: 16px; right: 16px; bottom: calc(92px + env(safe-area-inset-bottom)); z-index: 6; max-width: 528px; margin: auto; background: var(--ink); color: #fff; border-radius: 14px; padding: 14px 16px; }
 .login { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; padding: 20px; background: var(--bg); }
 .login form { width: 100%; max-width: 360px; }
+
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tile { display: grid; align-content: space-between; gap: 4px; padding: 14px 16px; font-size: 15px; }
+.tile b { font-size: clamp(21px, 6.6vw, 28px); line-height: 1.15; }
+.readout { display: grid; margin: 16px 0 12px; font-size: 15px; }
+.readout b { font-size: 28px; line-height: 1.2; }
+.bars { display: grid; margin-bottom: 8px; }
+.bar { display: grid; gap: 6px; border: 0; background: none; padding: 0; min-width: 0; }
+.bar-area { display: flex; align-items: flex-end; justify-content: center; height: 150px; border-bottom: 1px solid var(--line); }
+.bar i { width: calc(100% - 4px); max-width: 28px; border-radius: 4px 4px 0 0; background: #d9a19e; }
+.bar[aria-pressed=true] i { background: var(--red); }
+.bar small { height: 18px; font-size: 12px; color: var(--muted); white-space: nowrap; display: flex; justify-content: center; }
+.ranking { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 16px; }
+.track { display: block; margin: 6px 0 2px; }
+.track i { display: block; height: 10px; min-width: 4px; border-radius: 0 4px 4px 0; background: var(--red); }
+.client { min-width: 0; overflow-wrap: anywhere; }

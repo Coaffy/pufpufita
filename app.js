@@ -1,4 +1,4 @@
-const TABS = { pedidos: "Pedidos", produccion: "Producción", cuentas: "Cuentas" };
+const TABS = { pedidos: "Pedidos", produccion: "Producción", cuentas: "Cuentas", estadisticas: "Estadísticas" };
 const STATUSES = [
   { key: "made", done: "Hecho", todo: "Falta hornear" },
   { key: "delivered", done: "Entregado", todo: "Por entregar" },
@@ -331,7 +331,7 @@ function render() {
   const tab = currentTab();
   $("#title").textContent = TABS[tab];
   document.querySelectorAll("#nav a").forEach(a => a.toggleAttribute("aria-current", a.hash === `#${tab}`));
-  $("#content").innerHTML = { pedidos: ordersView, produccion: productionView, cuentas: accountsView }[tab]();
+  $("#content").innerHTML = { pedidos: ordersView, produccion: productionView, cuentas: accountsView, estadisticas: statisticsView }[tab]();
 }
 
 function openSheet(content) {
@@ -419,11 +419,17 @@ function showLogin() {
 $("#content").addEventListener("click", event => {
   const target = event.target.closest("button");
   if (!target) return;
-  const { toggle, id, edit, pending, done, action } = target.dataset;
+  const { toggle, id, edit, pending, done, action, measure, bar } = target.dataset;
   if (toggle) toggleStatus(id, toggle);
   else if (done) { view.done = done === "true"; view.date = "all"; render(); }
   else if (edit) openOrder(state.orders.find(o => o.id === edit));
   else if (pending) { view.pending = pending; render(); }
+  else if (measure || bar) {
+    if (measure) statsView.measure = measure; else statsView.bar = bar;
+    render();
+    // Al redibujar se pierde el foco: se devuelve al botón tocado (teclado y lector de pantalla).
+    $(measure ? `[data-measure="${measure}"]` : `[data-bar="${bar}"]`)?.focus({ preventScroll: true });
+  }
   else if (action === "new-order") openOrder();
   else if (action === "new-ingredient") openIngredient();
 });
@@ -432,6 +438,7 @@ $("#content").addEventListener("change", event => {
   const value = Number(input.value);
   if (input.id === "date-filter") { view.date = input.value; render(); }
   else if (input.id === "production-date") { view.productionDate = input.value; render(); }
+  else if (input.id === "stats-month") { statsView.month = input.value; statsView.bar = null; render(); }
   else if (input.id === "yield") {
     if (!(value > 0)) return render();
     save(() => db.saveSettings({ yieldPerBatch: value }));
